@@ -131,6 +131,7 @@ A Windows-style SMB file explorer under **Active Directory → SMB FILES**. It u
 - `OPEN` opens a file inline in the browser when supported by the browser/MIME type
 - `GET` downloads the file as an attachment
 - Files are staged temporarily under `/tmp/404x9-adbrowser` before being served to the browser
+- Staged files older than 1 hour are cleaned automatically; override with `X9_ADB_FILE_TTL_SECONDS` (set `0` to disable cleanup)
 - Long/truncated SMB names are handled with direct `get`, full-path fallback and prefix `mget` fallback diagnostics
 
 #### Backend routes

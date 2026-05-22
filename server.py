@@ -524,11 +524,46 @@ def api_tools_status():
 
 
 _ADB_DL_DIR = '/tmp/404x9-adbrowser'
+try:
+    _ADB_FILE_TTL_SECONDS = int(os.environ.get('X9_ADB_FILE_TTL_SECONDS', '3600'))
+except (TypeError, ValueError):
+    _ADB_FILE_TTL_SECONDS = 3600
+_ADB_CLEANUP_INTERVAL_SECONDS = 300
+_adb_last_cleanup = 0
 
 def _adb_err(msg, status_code=400, **extra):
     payload = {'ok': False, 'error': msg}
     payload.update(extra)
     return jsonify(payload), status_code
+
+def _adb_cleanup_staged_files(force=False):
+    global _adb_last_cleanup
+    now = time.time()
+    if not force and now - _adb_last_cleanup < _ADB_CLEANUP_INTERVAL_SECONDS:
+        return {'files': 0, 'dirs': 0}
+    _adb_last_cleanup = now
+    removed = {'files': 0, 'dirs': 0}
+    if _ADB_FILE_TTL_SECONDS <= 0 or not os.path.isdir(_ADB_DL_DIR):
+        return removed
+    cutoff = now - _ADB_FILE_TTL_SECONDS
+    for root, dirs, files in os.walk(_ADB_DL_DIR, topdown=False):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                if os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+                    removed['files'] += 1
+            except OSError:
+                pass
+        for name in dirs:
+            path = os.path.join(root, name)
+            try:
+                if not os.listdir(path) and os.path.getmtime(path) < cutoff:
+                    os.rmdir(path)
+                    removed['dirs'] += 1
+            except OSError:
+                pass
+    return removed
 
 def _adb_clean_target(v):
     v = str(v or '').strip().replace('\\', '/').strip('/')
@@ -691,6 +726,7 @@ def _adb_stage_file(data):
     name = _adb_clean_remote_path(data.get('name'), allow_empty=False)
     if not target or not share or remote_path is None or not name or '\\' in name:
         return None, {'msg': 'Parámetros inválidos.', 'status_code': 400}
+    _adb_cleanup_staged_files()
     os.makedirs(_ADB_DL_DIR, exist_ok=True)
     token = uuid.uuid4().hex
     safe_name = os.path.basename(name).replace('/', '_').replace('\\', '_')
@@ -832,6 +868,7 @@ def api_adbrowser_local_download(name):
     from flask import send_file
     if '/' in name or '\\' in name or '..' in name:
         return 'Invalid file', 400
+    _adb_cleanup_staged_files()
     path = os.path.join(_ADB_DL_DIR, name)
     if not os.path.isfile(path):
         return 'Not found', 404
