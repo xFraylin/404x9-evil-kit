@@ -269,8 +269,9 @@ textarea.fi{resize:vertical;min-height:48px}
 .adfb-name{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--txt);word-break:break-all;line-height:1.35}
 .adfb-meta{font-size:10px;color:var(--dim);margin-top:2px}
 .adfb-actions{margin-left:auto;display:flex;gap:4px;align-items:center}
-.adfb-meta-panel{border:1px solid #12301a;background:#010302;border-radius:4px;padding:8px;margin-bottom:8px;min-height:54px}
+.adfb-meta-panel{border:1px solid #1e5a2a;background:#010302;border-radius:4px;padding:8px;margin-bottom:8px;min-height:54px;box-shadow:0 0 0 1px rgba(0,255,136,.06)}
 .adfb-meta-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.adfb-meta-label{font-size:10px;color:var(--cyan);border:1px solid #16424a;background:#031012;border-radius:3px;padding:2px 6px;white-space:nowrap}
 .adfb-meta-title{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--g2);word-break:break-all;flex:1}
 .adfb-meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:5px}
 .adfb-meta-kv{border:1px solid #0d1a0f;background:#020403;border-radius:3px;padding:5px 6px;min-width:0}
@@ -2117,7 +2118,7 @@ textarea.fi{resize:vertical;min-height:48px}
     <div class="adfb-main">
       <div class="nxc-section-title">CARPETAS / ARCHIVOS</div>
       <div class="adfb-breadcrumb" id="fb-breadcrumb">//host/share/</div>
-      <div id="fb-meta" class="adfb-meta-panel"><div class="nxc-mini">Selecciona un documento para ver creador/autor con Exiftool.</div></div>
+      <div id="fb-meta" class="adfb-meta-panel"><div class="adfb-meta-head"><span class="adfb-meta-label">METADATA EXIFTOOL</span><div class="adfb-meta-title">Sin documento seleccionado</div></div><div class="nxc-mini">Usa META, OPEN o GET sobre un archivo para ver creador/autor aqui.</div></div>
       <div id="fb-files" class="adfb-files"><div class="nxc-mini">Abre un share para navegar.</div></div>
     </div>
   </div>
@@ -10023,11 +10024,14 @@ function adfbRefresh() {
   else adfbLoadShares();
 }
 function adfbMetaKey(name) { return [gv('fb-h'), adfb.share, adfb.path, name].join('|'); }
-function adfbRenderMeta(data) {
+function adfbMetaHeader(title) {
+  return `<div class="adfb-meta-head"><span class="adfb-meta-label">METADATA EXIFTOOL</span><div class="adfb-meta-title">${escH(title || 'Sin documento seleccionado')}</div></div>`;
+}
+function adfbRenderMeta(data, focus) {
   const el = document.getElementById('fb-meta'); if (!el) return;
-  if (!data) { el.innerHTML = '<div class="nxc-mini">Selecciona un documento para ver creador/autor con Exiftool.</div>'; return; }
-  if (data.loading) { el.innerHTML = `<div class="adfb-meta-head"><div class="adfb-meta-title">${escH(data.name || 'metadata')}</div></div><div class="nxc-mini">Leyendo metadata con Exiftool...</div>`; return; }
-  if (data.error) { el.innerHTML = `<div class="adfb-meta-head"><div class="adfb-meta-title">${escH(data.name || 'metadata')}</div></div><div class="nxc-mini" style="color:var(--red)">${escH(data.error)}</div>`; return; }
+  if (!data) { el.innerHTML = adfbMetaHeader('Sin documento seleccionado') + '<div class="nxc-mini">Usa META, OPEN o GET sobre un archivo para ver creador/autor aqui.</div>'; return; }
+  if (data.loading) { el.innerHTML = adfbMetaHeader(data.name || 'metadata') + '<div class="nxc-mini">Leyendo metadata con Exiftool...</div>'; if (focus) el.scrollIntoView({block:'nearest', behavior:'smooth'}); return; }
+  if (data.error) { el.innerHTML = adfbMetaHeader(data.name || 'metadata') + `<div class="nxc-mini" style="color:var(--red)">${escH(data.error)}</div>`; if (focus) el.scrollIntoView({block:'nearest', behavior:'smooth'}); return; }
   const s = (data.metadata && data.metadata.summary) || {};
   const rows = [
     ['Creador', s.creator], ['Autor', s.author], ['Modificado por', s.last_modified_by], ['Compania', s.company],
@@ -10036,13 +10040,17 @@ function adfbRenderMeta(data) {
   ].filter(x => x[1]);
   const body = rows.length ? rows.map(([k,v]) => `<div class="adfb-meta-kv"><div class="adfb-meta-k">${escH(k)}</div><div class="adfb-meta-v">${escH(v)}</div></div>`).join('') : '<div class="nxc-mini">Exiftool no encontro creador/autor ni metadata documental relevante.</div>';
   const source = data.file && data.file.matched_by ? ` · ${escH(data.file.matched_by)}` : '';
-  el.innerHTML = `<div class="adfb-meta-head"><div class="adfb-meta-title">${escH(data.name || (data.file && data.file.name) || 'metadata')}${source}</div></div><div class="adfb-meta-grid">${body}</div>`;
+  const title = (data.name || (data.file && data.file.name) || 'metadata') + source;
+  el.innerHTML = adfbMetaHeader(title) + `<div class="adfb-meta-grid">${body}</div>`;
+  const who = s.creator || s.author || s.last_modified_by || '';
+  adfbSetStatus(who ? 'Metadata Exiftool: creador/autor = ' + who : 'Metadata Exiftool cargada; no hay creador/autor visible en el documento.', who ? 'ok' : 'warn');
+  if (focus) el.scrollIntoView({block:'nearest', behavior:'smooth'});
 }
 async function adfbLoadMeta(name) {
   if (!name || !adfb.share) return null;
   const key = adfbMetaKey(name);
-  if (adfb.metaCache[key]) { adfbRenderMeta(adfb.metaCache[key]); return adfb.metaCache[key]; }
-  adfbRenderMeta({name, loading:true});
+  if (adfb.metaCache[key]) { adfbRenderMeta(adfb.metaCache[key], true); return adfb.metaCache[key]; }
+  adfbRenderMeta({name, loading:true}, true);
   try {
     const r = await fetch(API + '/adbrowser/metadata', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(adfbPayload({name}))});
     const d = await r.json();
@@ -10052,9 +10060,9 @@ async function adfbLoadMeta(name) {
     }
     const item = Object.assign({name}, d);
     adfb.metaCache[key] = item;
-    adfbRenderMeta(item);
+    adfbRenderMeta(item, true);
     return item;
-  } catch(e) { const item = {name, error:e.message}; adfb.metaCache[key] = item; adfbRenderMeta(item); return null; }
+  } catch(e) { const item = {name, error:e.message}; adfb.metaCache[key] = item; adfbRenderMeta(item, true); return null; }
 }
 async function adfbFetchFile(name, inline) {
   if (!name || !adfb.share) return;
