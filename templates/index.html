@@ -2118,7 +2118,7 @@ textarea.fi{resize:vertical;min-height:48px}
     <div class="adfb-main">
       <div class="nxc-section-title">CARPETAS / ARCHIVOS</div>
       <div class="adfb-breadcrumb" id="fb-breadcrumb">//host/share/</div>
-      <div id="fb-meta" class="adfb-meta-panel"><div class="adfb-meta-head"><span class="adfb-meta-label">METADATA EXIFTOOL</span><div class="adfb-meta-title">Sin documento seleccionado</div></div><div class="nxc-mini">Usa META, OPEN o GET sobre un archivo para ver creador/autor aqui.</div></div>
+      <div id="fb-meta" class="adfb-meta-panel"><div class="adfb-meta-head"><span class="adfb-meta-label">METADATA</span><div class="adfb-meta-title">Sin documento seleccionado</div></div><div class="nxc-mini">Usa META, OPEN o GET sobre un archivo para ver creador/autor aqui.</div></div>
       <div id="fb-files" class="adfb-files"><div class="nxc-mini">Abre un share para navegar.</div></div>
     </div>
   </div>
@@ -10025,7 +10025,7 @@ function adfbRefresh() {
 }
 function adfbMetaKey(name) { return [gv('fb-h'), adfb.share, adfb.path, name].join('|'); }
 function adfbMetaHeader(title) {
-  return `<div class="adfb-meta-head"><span class="adfb-meta-label">METADATA EXIFTOOL</span><div class="adfb-meta-title">${escH(title || 'Sin documento seleccionado')}</div></div>`;
+  return `<div class="adfb-meta-head"><span class="adfb-meta-label">METADATA</span><div class="adfb-meta-title">${escH(title || 'Sin documento seleccionado')}</div></div>`;
 }
 function adfbRenderMeta(data, focus) {
   const el = document.getElementById('fb-meta'); if (!el) return;
