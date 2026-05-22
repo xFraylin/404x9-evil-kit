@@ -269,6 +269,14 @@ textarea.fi{resize:vertical;min-height:48px}
 .adfb-name{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--txt);word-break:break-all;line-height:1.35}
 .adfb-meta{font-size:10px;color:var(--dim);margin-top:2px}
 .adfb-actions{margin-left:auto;display:flex;gap:4px;align-items:center}
+.adfb-meta-panel{border:1px solid #1e5a2a;background:#010302;border-radius:4px;padding:8px;margin-bottom:8px;min-height:54px;box-shadow:0 0 0 1px rgba(0,255,136,.06)}
+.adfb-meta-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.adfb-meta-label{font-size:10px;color:var(--cyan);border:1px solid #16424a;background:#031012;border-radius:3px;padding:2px 6px;white-space:nowrap}
+.adfb-meta-title{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--g2);word-break:break-all;flex:1}
+.adfb-meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:5px}
+.adfb-meta-kv{border:1px solid rgba(255,77,109,.38);background:#050202;border-radius:3px;padding:5px 6px;min-width:0}
+.adfb-meta-k{font-size:9px;color:var(--red);text-transform:uppercase;margin-bottom:2px;font-weight:700;letter-spacing:0}
+.adfb-meta-v{font-family:'JetBrains Mono',monospace;font-size:11px;color:#ffd6dc;word-break:break-word}
 @media(max-width:900px){.adfb-layout{grid-template-columns:1fr}.adfb-files{grid-template-columns:1fr}}
 
 /* ─── PAYLOAD LIST ───────────────────────────────────── */
@@ -2110,6 +2118,7 @@ textarea.fi{resize:vertical;min-height:48px}
     <div class="adfb-main">
       <div class="nxc-section-title">CARPETAS / ARCHIVOS</div>
       <div class="adfb-breadcrumb" id="fb-breadcrumb">//host/share/</div>
+      <div id="fb-meta" class="adfb-meta-panel"><div class="adfb-meta-head"><span class="adfb-meta-label">METADATA</span><div class="adfb-meta-title">Sin documento seleccionado</div></div><div class="nxc-mini">Usa META, OPEN o GET sobre un archivo para ver creador/autor aqui.</div></div>
       <div id="fb-files" class="adfb-files"><div class="nxc-mini">Abre un share para navegar.</div></div>
     </div>
   </div>
@@ -9876,7 +9885,7 @@ function nxcAttachLiveStream(jobId) {
 
 
 /* ── AD SMB File Browser ───────────────────────────────── */
-const adfb = { target:'', share:'', path:'', entries:[] };
+const adfb = { target:'', share:'', path:'', entries:[], metaCache:{} };
 
 function adfbSetStatus(msg, type) {
   const el = document.getElementById('fb-status');
@@ -9927,9 +9936,10 @@ function adfbUseNxc() {
   adfbAuthChanged(); adfbUpdateHint(); adfbSetStatus('Datos copiados desde NetExec.', 'ok');
 }
 function adfbClear() {
-  adfb.share = ''; adfb.path = ''; adfb.entries = [];
+  adfb.share = ''; adfb.path = ''; adfb.entries = []; adfb.metaCache = {};
   const sh = document.getElementById('fb-shares'); if (sh) sh.innerHTML = '<div class="nxc-mini">Sin conexion.</div>';
   const fl = document.getElementById('fb-files'); if (fl) fl.innerHTML = '<div class="nxc-mini">Abre un share para navegar.</div>';
+  adfbRenderMeta(null);
   adfbUpdateCrumb(); adfbSetStatus('Limpio.', 'info');
 }
 function adfbArg(v) { return String(JSON.stringify(v)).replace(/"/g, '&quot;'); }
@@ -9959,7 +9969,7 @@ function adfbRenderFiles(entries) {
     if (e.is_dir) {
       return `<div class="adfb-file dir" onclick="adfbOpenDir(${adfbArg(e.name || '')})"><div class="adfb-ico">▣</div><div style="min-width:0"><div class="adfb-name">${name}</div><div class="adfb-meta">${meta}</div></div></div>`;
     }
-    return `<div class="adfb-file"><div class="adfb-ico">□</div><div style="min-width:0;flex:1"><div class="adfb-name">${name}</div><div class="adfb-meta">${meta}</div></div><div class="adfb-actions"><button class="kbtn" style="font-size:10px;padding:2px 7px" onclick="adfbOpenFile(${adfbArg(e.name || '')})">OPEN</button><button class="kbtn" style="font-size:10px;padding:2px 7px" onclick="adfbDownload(${adfbArg(e.name || '')})">GET</button></div></div>`;
+    return `<div class="adfb-file"><div class="adfb-ico">□</div><div style="min-width:0;flex:1"><div class="adfb-name">${name}</div><div class="adfb-meta">${meta}</div></div><div class="adfb-actions"><button class="kbtn" style="font-size:10px;padding:2px 7px" onclick="adfbLoadMeta(${adfbArg(e.name || '')})">META</button><button class="kbtn" style="font-size:10px;padding:2px 7px" onclick="adfbOpenFile(${adfbArg(e.name || '')})">OPEN</button><button class="kbtn" style="font-size:10px;padding:2px 7px" onclick="adfbDownload(${adfbArg(e.name || '')})">GET</button></div></div>`;
   }).join('');
 }
 async function adfbLoadShares() {
@@ -9992,6 +10002,7 @@ async function adfbList() {
     const d = await r.json();
     if (!d.ok && !(d.entries || []).length) throw new Error(d.error || 'No se pudo listar carpeta');
     adfb.entries = d.entries || [];
+    adfbRenderMeta(null);
     adfbRenderFiles(adfb.entries);
     adfbSetStatus(adfb.entries.length + ' item(s).', 'ok');
   } catch(e) { adfbRenderFiles([]); adfbSetStatus('Error: ' + e.message, 'err'); }
@@ -10012,8 +10023,50 @@ function adfbRefresh() {
   if (adfb.share) adfbList();
   else adfbLoadShares();
 }
+function adfbMetaKey(name) { return [gv('fb-h'), adfb.share, adfb.path, name].join('|'); }
+function adfbMetaHeader(title) {
+  return `<div class="adfb-meta-head"><span class="adfb-meta-label">METADATA</span><div class="adfb-meta-title">${escH(title || 'Sin documento seleccionado')}</div></div>`;
+}
+function adfbRenderMeta(data, focus) {
+  const el = document.getElementById('fb-meta'); if (!el) return;
+  if (!data) { el.innerHTML = adfbMetaHeader('Sin documento seleccionado') + '<div class="nxc-mini">Usa META, OPEN o GET sobre un archivo para ver creador/autor aqui.</div>'; return; }
+  if (data.loading) { el.innerHTML = adfbMetaHeader(data.name || 'metadata') + '<div class="nxc-mini">Leyendo metadata con Exiftool...</div>'; if (focus) el.scrollIntoView({block:'nearest', behavior:'smooth'}); return; }
+  if (data.error) { el.innerHTML = adfbMetaHeader(data.name || 'metadata') + `<div class="nxc-mini" style="color:var(--red)">${escH(data.error)}</div>`; if (focus) el.scrollIntoView({block:'nearest', behavior:'smooth'}); return; }
+  const s = (data.metadata && data.metadata.summary) || {};
+  const rows = [
+    ['Creador', s.creator], ['Autor', s.author], ['Modificado por', s.last_modified_by], ['Compania', s.company],
+    ['Titulo', s.title], ['Software', s.software], ['Creado', s.created], ['Modificado', s.modified],
+    ['Tipo', s.file_type], ['Paginas', s.pages], ['Productor', s.producer]
+  ].filter(x => x[1]);
+  const body = rows.length ? rows.map(([k,v]) => `<div class="adfb-meta-kv"><div class="adfb-meta-k">${escH(k)}</div><div class="adfb-meta-v">${escH(v)}</div></div>`).join('') : '<div class="nxc-mini">Exiftool no encontro creador/autor ni metadata documental relevante.</div>';
+  const source = data.file && data.file.matched_by ? ` · ${escH(data.file.matched_by)}` : '';
+  const title = (data.name || (data.file && data.file.name) || 'metadata') + source;
+  el.innerHTML = adfbMetaHeader(title) + `<div class="adfb-meta-grid">${body}</div>`;
+  const who = s.creator || s.author || s.last_modified_by || '';
+  adfbSetStatus(who ? 'Metadata Exiftool: creador/autor = ' + who : 'Metadata Exiftool cargada; no hay creador/autor visible en el documento.', who ? 'ok' : 'warn');
+  if (focus) el.scrollIntoView({block:'nearest', behavior:'smooth'});
+}
+async function adfbLoadMeta(name) {
+  if (!name || !adfb.share) return null;
+  const key = adfbMetaKey(name);
+  if (adfb.metaCache[key]) { adfbRenderMeta(adfb.metaCache[key], true); return adfb.metaCache[key]; }
+  adfbRenderMeta({name, loading:true}, true);
+  try {
+    const r = await fetch(API + '/adbrowser/metadata', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(adfbPayload({name}))});
+    const d = await r.json();
+    if (!d.ok) {
+      const raw = (d.raw || '').trim();
+      throw new Error((d.error || 'metadata failed') + (raw ? ' · ' + raw.slice(0, 500).replace(/\s+/g, ' ') : ''));
+    }
+    const item = Object.assign({name}, d);
+    adfb.metaCache[key] = item;
+    adfbRenderMeta(item, true);
+    return item;
+  } catch(e) { const item = {name, error:e.message}; adfb.metaCache[key] = item; adfbRenderMeta(item, true); return null; }
+}
 async function adfbFetchFile(name, inline) {
   if (!name || !adfb.share) return;
+  adfbLoadMeta(name);
   adfbSetStatus((inline ? 'Abriendo ' : 'Descargando ') + name + '...', 'warn');
   try {
     const r = await fetch(API + '/adbrowser/download', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(adfbPayload({name}))});
