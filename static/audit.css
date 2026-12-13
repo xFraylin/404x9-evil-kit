@@ -1,0 +1,47 @@
+/* 404x9-evil-kit — Defensive audit / inventory / diagnostics panel styles.
+ * Reuses the global CSS custom properties defined on :root in index.html so the
+ * section matches the existing dark theme automatically. */
+
+#p-audit .aud-score-wrap { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 6px 0 12px; }
+#p-audit .aud-score { font-size: 38px; font-weight: 700; color: var(--g); line-height: 1; }
+#p-audit .aud-score small { font-size: 15px; color: var(--mut); }
+#p-audit .aud-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#p-audit .aud-chip { font-size: 11px; padding: 2px 9px; border: 1px solid; border-radius: 3px; letter-spacing: .5px; }
+
+#p-audit .aud-card { background: var(--bg2); border: 1px solid var(--brd); border-left-width: 3px; border-radius: 4px; padding: 10px 12px; margin-bottom: 8px; }
+#p-audit .aud-card-h { font-size: 13px; font-weight: 700; color: var(--txt); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 5px; }
+#p-audit .aud-sev { color: #030604; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 3px; text-transform: uppercase; letter-spacing: 1px; }
+#p-audit .aud-meta { font-size: 11px; color: var(--mut); margin: 2px 0; }
+#p-audit .aud-meta b { color: var(--txt); font-weight: 600; }
+#p-audit .aud-cov { border: 1px dashed var(--brd); border-radius: 4px; padding: 7px 11px; margin: 8px 0 10px; font-size: 11px; color: var(--mut); }
+#p-audit .aud-cov b { color: var(--yellow); }
+#p-audit .aud-cov ul { margin: 4px 0 0 16px; }
+#p-audit .aud-rem { font-size: 12px; color: var(--txt); margin-top: 4px; }
+#p-audit .aud-rem b { color: var(--mut); }
+#p-audit .aud-ev { margin: 5px 0 0 16px; font-size: 11px; color: #8acc90; }
+
+#p-audit .aud-sev-critical { color: var(--red); border-color: var(--red); }
+#p-audit .aud-sev-high { color: var(--ora); border-color: var(--ora); }
+#p-audit .aud-sev-medium { color: var(--yellow); border-color: var(--yellow); }
+#p-audit .aud-sev-low { color: var(--blue); border-color: var(--blue); }
+#p-audit .aud-sev-info { color: var(--mut); border-color: var(--mut); }
+
+#p-audit .aud-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+#p-audit .aud-table th, #p-audit .aud-table td { border: 1px solid var(--brd); padding: 4px 8px; text-align: left; vertical-align: top; }
+#p-audit .aud-table th { background: var(--bg3); color: var(--mut); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; }
+#p-audit .aud-table tr:nth-child(even) td { background: rgba(255, 255, 255, .015); }
+
+#p-audit .aud-diag-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; margin-top: 8px; }
+#p-audit .aud-diag-cell { background: var(--bg2); border: 1px solid var(--brd); border-radius: 3px; padding: 8px 10px; }
+#p-audit .aud-diag-k { font-size: 9px; color: var(--mut); letter-spacing: 1px; text-transform: uppercase; }
+#p-audit .aud-diag-v { font-size: 14px; font-weight: 700; color: var(--txt); word-break: break-all; }
+#p-audit .aud-ok { color: var(--g); }
+#p-audit .aud-bad { color: var(--red); }
+
+#p-audit .aud-hint { font-size: 11px; color: var(--mut); margin: 4px 0 8px; }
+
+/* identity scope pill + live-connect block (added with the IDENTITY/NMAP/DIFF tabs) */
+#p-audit .aud-scope { color: var(--cyan); font-size: 9px; border: 1px solid #0a2030; padding: 1px 6px; border-radius: 3px; text-transform: uppercase; letter-spacing: 1px; }
+#p-audit .aud-live { margin: 10px 0; border: 1px solid var(--brd); border-radius: 4px; padding: 6px 10px; background: var(--bg2); }
+#p-audit .aud-live summary { cursor: pointer; color: var(--cyan); font-size: 12px; letter-spacing: 1px; }
+#p-audit .aud-live[open] summary { margin-bottom: 6px; }

@@ -3,6 +3,8 @@ mssql_panel.py — SQLCMD / SQL Server command builder, query runner, and helper
 for the 404x9-evil-kit server.
 """
 
+from __future__ import annotations
+
 import os
 import re
 import shlex

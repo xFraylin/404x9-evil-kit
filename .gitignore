@@ -2,3 +2,14 @@ data/
 __pycache__/
 *.pyc
 *.pycache
+
+# Local Claude Code settings (personal paths / permissions — do not ship)
+.claude/settings.local.json
+
+# Test / tooling caches
+.pytest_cache/
+.ruff_cache/
+
+# Local virtualenvs (dev/verification only; runtime venv lives at /opt on Linux)
+.venv/
+venv/

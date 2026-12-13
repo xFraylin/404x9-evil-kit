@@ -3,6 +3,8 @@ netexec_panel.py — NXC command builder, module discovery, and output parser
 for the 404x9-evil-kit server.
 """
 
+from __future__ import annotations
+
 import re
 import shlex
 import subprocess
@@ -74,6 +76,22 @@ def _run_module_discovery() -> dict:
 def _q(arg: str) -> str:
     """Shell-quote an argument if it contains special characters."""
     return shlex.quote(str(arg))
+
+
+def _apply_exec(argv: list, data: dict) -> None:
+    """Append the command-execution flag (-x / -X) shared by every protocol.
+
+    Centralises the exec_type/exec_command block that used to be copied into
+    each _build_*_args helper.
+    """
+    exec_type = (data.get('exec_type') or '').strip()
+    exec_cmd = (data.get('exec_command') or '').strip()
+    if not exec_cmd:
+        return
+    if exec_type == 'cmd':
+        argv += ['-x', exec_cmd]
+    elif exec_type == 'powershell':
+        argv += ['-X', exec_cmd]
 
 
 def _build_auth_args(argv: list, data: dict) -> None:
@@ -164,23 +182,19 @@ def _build_smb_args(argv: list, data: dict, actions: list) -> None:
         if action in smb_flag_map:
             argv += smb_flag_map[action]
         elif action == 'rid-brute':
-            argv.append('--rid-brute')
+            # --rid-brute takes an optional max RID. Emit the value form when
+            # provided, otherwise the bare flag (nxc applies its own default).
             if rid_max:
                 argv += ['--rid-brute', rid_max]
-                argv.pop(-3)  # remove the plain --rid-brute we just added
+            else:
+                argv.append('--rid-brute')
         elif action == 'gen-relay-list':
             argv += ['--gen-relay-list', relay_out]
 
-    exec_type = (data.get('exec_type') or '').strip()
-    exec_cmd = (data.get('exec_command') or '').strip()
     exec_method = (data.get('exec_method') or '').strip()
-
     if exec_method:
         argv += ['--exec-method', exec_method]
-    if exec_type == 'cmd' and exec_cmd:
-        argv += ['-x', exec_cmd]
-    elif exec_type == 'powershell' and exec_cmd:
-        argv += ['-X', exec_cmd]
+    _apply_exec(argv, data)
 
 
 def _build_winrm_args(argv: list, data: dict, actions: list) -> None:
@@ -194,12 +208,7 @@ def _build_winrm_args(argv: list, data: dict, actions: list) -> None:
         elif action == 'dpapi':
             argv.append('--dpapi')
 
-    exec_type = (data.get('exec_type') or '').strip()
-    exec_cmd = (data.get('exec_command') or '').strip()
-    if exec_type == 'cmd' and exec_cmd:
-        argv += ['-x', exec_cmd]
-    elif exec_type == 'powershell' and exec_cmd:
-        argv += ['-X', exec_cmd]
+    _apply_exec(argv, data)
 
 
 def _build_ldap_args(argv: list, data: dict, actions: list) -> None:
@@ -257,12 +266,7 @@ def _build_mssql_args(argv: list, data: dict, actions: list) -> None:
     if query:
         argv += ['-q', query]
 
-    exec_type = (data.get('exec_type') or '').strip()
-    exec_cmd = (data.get('exec_command') or '').strip()
-    if exec_type == 'cmd' and exec_cmd:
-        argv += ['-x', exec_cmd]
-    elif exec_type == 'powershell' and exec_cmd:
-        argv += ['-X', exec_cmd]
+    _apply_exec(argv, data)
 
 
 def _build_wmi_args(argv: list, data: dict, actions: list) -> None:
@@ -277,12 +281,7 @@ def _build_wmi_args(argv: list, data: dict, actions: list) -> None:
     if exec_method:
         argv += ['--exec-method', exec_method]
 
-    exec_type = (data.get('exec_type') or '').strip()
-    exec_cmd = (data.get('exec_command') or '').strip()
-    if exec_type == 'cmd' and exec_cmd:
-        argv += ['-x', exec_cmd]
-    elif exec_type == 'powershell' and exec_cmd:
-        argv += ['-X', exec_cmd]
+    _apply_exec(argv, data)
 
 
 def _build_rdp_args(argv: list, data: dict, actions: list) -> None:
