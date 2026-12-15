@@ -37,6 +37,14 @@ from modules.mssql_panel import (
     validate_conn      as mssql_validate_conn,
     _mssql_env_path,
 )
+from modules.audit_panel import (
+    build_posture, build_inventory, render_posture_html, diff_inventory,
+    diff_reports,
+)
+from modules import (
+    identity_audit, nmap_audit, graph_connect, m365_audit, audit_capabilities,
+    report_formats, pdf_export,
+)
 
 try:
     from flask_sock import Sock
@@ -48,8 +56,41 @@ log = logging.getLogger('werkzeug')
 log.setLevel(logging.ERROR)
 
 app = Flask(__name__)
-CORS(app)
+
+# Local-first security posture (no login by design — the tool is single-user,
+# local). CORS is limited to loopback origins instead of a wildcard, and the
+# Host-header guard below rejects non-local Host values to block DNS-rebinding
+# against the operator's browser. Public phishing/capture routes (reached by
+# targets through the separate proxy) are exempt. Bind address defaults to
+# loopback (see __main__); set X9_ALLOW_ANY_HOST=1 only when deliberately
+# self-hosting on a routable address.
+CORS(app, resources={r"/api/*": {"origins": [
+    "http://localhost:5000", "http://127.0.0.1:5000",
+]}})
 sock = Sock(app) if Sock else None
+
+_PUBLIC_PATH_PREFIXES = ('/p/', '/api/phish/capture', '/api/phish/px/',
+                         '/api/phish/land/')
+_ALLOWED_HOSTS = {'localhost', '127.0.0.1', '::1', ''}
+
+
+@app.before_request
+def _guard_host():
+    """Reject non-local Host headers (anti DNS-rebinding), except public pages."""
+    path = request.path or ''
+    if any(path.startswith(p) for p in _PUBLIC_PATH_PREFIXES):
+        return None
+    if os.environ.get('X9_ALLOW_ANY_HOST') == '1':
+        return None
+    raw_host = request.host or ''
+    if raw_host.startswith('['):                      # IPv6 literal [::1]:5000
+        host = raw_host[1:raw_host.find(']')] if ']' in raw_host else raw_host
+    else:
+        host = raw_host.rsplit(':', 1)[0] if raw_host.count(':') == 1 else raw_host
+    if host.lower() not in _ALLOWED_HOSTS:
+        return jsonify({'error': 'Host no permitido (acceso solo local). '
+                        'Usa X9_ALLOW_ANY_HOST=1 para exponer deliberadamente.'}), 403
+    return None
 
 active_procs = {}
 proc_lock    = threading.Lock()
@@ -109,6 +150,15 @@ def sanitize_cmd(cmd):
             return False, "Bloqueado: patrón de comando potencialmente destructivo."
     return True, ""
 
+# ── Redirect sanitiser ──────────────────────────────────────────────────────────
+def _safe_redirect(url, default='https://google.com'):
+    """Only allow plain http(s) URLs; reflected into an inline <script>, so any
+    quote/angle-bracket content would be an XSS sink."""
+    url = (url or '').strip()
+    if re.match(r'^https?://[^\s"\'<>]+$', url):
+        return url
+    return default
+
 # ── Runner ────────────────────────────────────────────────────────────────────
 def run_command(job_id, cmd, cwd=None, env_extra=None):
     q = queue.Queue()
@@ -146,6 +196,9 @@ def run_command(job_id, cmd, cwd=None, env_extra=None):
         finally:
             with proc_lock:
                 active_procs.pop(job_id, None)
+            # Reap the queue even if no client ever attached to the stream,
+            # so finished jobs don't accumulate in memory indefinitely.
+            threading.Timer(300, lambda: job_queues.pop(job_id, None)).start()
 
     threading.Thread(target=worker, daemon=True).start()
     return q
@@ -351,7 +404,7 @@ def _make_proxy_handler(page_id):
                 self.send_response(e.code)
                 self.end_headers()
                 try: self.wfile.write(e.read())
-                except: pass
+                except Exception: pass
             except Exception as ex:
                 self.send_response(502)
                 self.end_headers()
@@ -521,6 +574,389 @@ def api_tools_status():
     for s in IMPACKET_TOOLS:
         status[s] = get_impacket(s) is not None
     return jsonify(status)
+
+
+# ── Defensive audit / inventory / diagnostics (modules.audit_panel) ───────────
+# These reuse the existing NetExec parser to turn collected output into a
+# defensive hardening report and a consolidated, deduplicated asset inventory —
+# read-only, no network/subprocess activity.
+@app.route('/api/audit/posture', methods=['POST'])
+def api_audit_posture():
+    data   = request.json or {}
+    parsed = data.get('parsed') or parse_netexec_output(data.get('raw', ''))
+    try:
+        report = build_posture(parsed)
+        return jsonify({'ok': True, **report})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+@app.route('/api/audit/inventory', methods=['POST'])
+def api_audit_inventory():
+    data = request.json or {}
+    if data.get('runs'):
+        runs = data['runs']
+    else:
+        raws = data.get('raws') or ([data['raw']] if data.get('raw') else [])
+        runs = [parse_netexec_output(r) for r in raws]
+    try:
+        return jsonify({'ok': True, **build_inventory(runs)})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+@app.route('/api/audit/report', methods=['POST'])
+def api_audit_report():
+    data   = request.json or {}
+    parsed = data.get('parsed') or parse_netexec_output(data.get('raw', ''))
+    report = build_posture(parsed)
+    generated = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    html = render_posture_html(report, generated=generated)
+    return Response(html, mimetype='text/html; charset=utf-8')
+
+
+# ── Identity audit (AD / Entra ID / Entra DS / hybrid) ────────────────────────
+def _identity_dataset(data):
+    """Build a normalized dataset from a request body: {data}, {raw} JSON text,
+    or {csv, kind}. Returns the normalized dict."""
+    if data.get('csv') is not None:
+        return identity_audit.load_csv(data.get('csv', ''), data.get('kind', 'users'))
+    if data.get('data') is not None:
+        return identity_audit.load_json(data['data'])
+    return identity_audit.load_json(data.get('raw', '{}'))
+
+
+@app.route('/api/identity/audit', methods=['POST'])
+def api_identity_audit():
+    data = request.json or {}
+    try:
+        dataset = _identity_dataset(data)
+        return jsonify({'ok': True, **identity_audit.run_identity_audit(dataset)})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+
+
+@app.route('/api/identity/report', methods=['POST'])
+def api_identity_report():
+    data = request.json or {}
+    try:
+        dataset = _identity_dataset(data)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 400
+    report = identity_audit.run_identity_audit(dataset)
+    generated = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    return Response(identity_audit.render_identity_html(report, generated),
+                    mimetype='text/html; charset=utf-8')
+
+
+@app.route('/api/identity/scopes')
+def api_identity_scopes():
+    """Least-privilege, read-only Graph scopes the live collector needs."""
+    return jsonify({'scopes': graph_connect.READ_ONLY_SCOPES,
+                    'endpoints': sorted(graph_connect.GRAPH_ENDPOINTS.keys())})
+
+
+@app.route('/api/identity/graph', methods=['POST'])
+def api_identity_graph():
+    """Authorized, read-only live pull from Microsoft Graph, then audit.
+
+    The access token is used only for this request and is NEVER stored.
+    Obtain it out-of-band (az CLI / Graph Explorer / device-code) with the
+    read-only scopes from /api/identity/scopes.
+    """
+    data  = request.json or {}
+    token = data.get('access_token') or data.get('token') or ''
+    if not token:
+        return jsonify({'ok': False, 'error': 'access_token requerido '
+                        '(solo lectura; no se almacena).'}), 400
+    try:
+        bundle = graph_connect.fetch_bundle(token, timeout=int(data.get('timeout', 30)))
+        token = ''  # drop reference promptly
+        dataset = identity_audit.normalize_graph(bundle)
+        report = identity_audit.run_identity_audit(dataset)
+        report['graph_errors'] = bundle.get('_errors', {})
+        return jsonify({'ok': True, **report})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 502
+
+
+# ── Nmap defensive audit ──────────────────────────────────────────────────────
+@app.route('/api/nmap/audit', methods=['POST'])
+def api_nmap_audit():
+    raw = (request.json or {}).get('raw', '')
+    try:
+        return jsonify({'ok': True, **nmap_audit.audit_nmap(raw)})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+# ── Inventory diff (two sweeps) ───────────────────────────────────────────────
+@app.route('/api/audit/diff', methods=['POST'])
+def api_audit_diff():
+    data = request.json or {}
+    try:
+        if data.get('old') is not None and data.get('new') is not None:
+            old_inv, new_inv = data['old'], data['new']
+        else:
+            old_inv = build_inventory([parse_netexec_output(r)
+                                       for r in (data.get('old_raws') or [])])
+            new_inv = build_inventory([parse_netexec_output(r)
+                                       for r in (data.get('new_raws') or [])])
+        return jsonify({'ok': True, **diff_inventory(old_inv, new_inv)})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+
+
+# ── Exports (JSON / CSV) for audit artefacts ──────────────────────────────────
+def _findings_csv(findings):
+    import csv, io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(['id', 'severity', 'scope', 'category', 'title',
+                'affected', 'remediation', 'cis', 'license', 'frameworks'])
+    for f in findings:
+        w.writerow([
+            f.get('id', ''), f.get('severity', ''), f.get('scope', ''),
+            f.get('category', ''), f.get('title', ''),
+            '; '.join(f.get('affected', f.get('hosts', [])) or []),
+            f.get('remediation', ''), f.get('cis', ''), f.get('license', ''),
+            '; '.join(f.get('frameworks', []) or []),
+        ])
+    return buf.getvalue()
+
+
+@app.route('/api/audit/export', methods=['POST'])
+def api_audit_export():
+    data = request.json or {}
+    fmt  = (data.get('format') or 'json').lower()
+    payload = data.get('payload') or {}
+    ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    kind = (data.get('kind') or 'audit')
+    if fmt == 'csv':
+        findings = payload.get('findings', [])
+        body = _findings_csv(findings)
+        return Response(body, mimetype='text/csv', headers={
+            'Content-Disposition': f'attachment; filename="{kind}_{ts}.csv"'})
+    if fmt == 'sarif':
+        doc = report_formats.to_sarif(payload)
+        return Response(json.dumps(doc, indent=2, default=str),
+                        mimetype='application/sarif+json', headers={
+                            'Content-Disposition': f'attachment; filename="{kind}_{ts}.sarif"'})
+    if fmt == 'oscal':
+        doc = report_formats.to_oscal(payload, title=f'{kind} assessment results')
+        return Response(json.dumps(doc, indent=2, default=str),
+                        mimetype='application/json', headers={
+                            'Content-Disposition': f'attachment; filename="{kind}_{ts}.oscal.json"'})
+    return Response(json.dumps(payload, indent=2, default=str),
+                    mimetype='application/json', headers={
+                        'Content-Disposition': f'attachment; filename="{kind}_{ts}.json"'})
+
+
+# ── Microsoft 365 workload audit (Intune / Defender / Purview / Exchange) ─────
+@app.route('/api/m365/audit', methods=['POST'])
+def api_m365_audit():
+    data = request.json or {}
+    try:
+        ds = m365_audit.load_json(data.get('data', data.get('raw', '{}')))
+        return jsonify({'ok': True, **m365_audit.run_m365_audit(ds)})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+
+
+@app.route('/api/m365/report', methods=['POST'])
+def api_m365_report():
+    data = request.json or {}
+    try:
+        ds = m365_audit.load_json(data.get('data', data.get('raw', '{}')))
+    except Exception as e:
+        return jsonify({'error': str(e)}), 400
+    rep = m365_audit.run_m365_audit(ds)
+    gen = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    return Response(m365_audit.render_m365_html(rep, gen),
+                    mimetype='text/html; charset=utf-8')
+
+
+@app.route('/api/defense/capabilities')
+def api_defense_capabilities():
+    """License/permission matrix so the UI can flag what a tenant can run."""
+    return jsonify({'ok': True,
+                    'capabilities': audit_capabilities.capability_matrix()})
+
+
+# ── Historical comparison & snapshot store (findings only — no secrets) ───────
+_audits_lock = threading.Lock()
+
+
+def _audits_path():
+    return os.path.join(_DATA_DIR, 'audits.json')
+
+
+def _load_audits():
+    try:
+        with open(_audits_path(), 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _slim_report(report):
+    """Keep only non-sensitive audit output for a baseline snapshot."""
+    report = report or {}
+    return {
+        'findings': report.get('findings', []),
+        'summary': report.get('summary', {}),
+        'by_scope': report.get('by_scope', {}),
+        'coverage': report.get('coverage', []),
+        'score': report.get('score'),
+        'source': report.get('source', ''),
+    }
+
+
+@app.route('/api/audit/snapshots', methods=['GET'])
+def api_audit_snapshots():
+    with _audits_lock:
+        d = _load_audits()
+    items = [{'id': k, 'ts': v.get('ts'), 'kind': v.get('kind'),
+              'label': v.get('label'), 'score': (v.get('report') or {}).get('score')}
+             for k, v in d.items()]
+    items.sort(key=lambda x: x.get('ts') or '', reverse=True)
+    return jsonify({'ok': True, 'snapshots': items})
+
+
+@app.route('/api/audit/snapshots', methods=['POST'])
+def api_audit_snapshot_save():
+    data = request.json or {}
+    sid  = uuid.uuid4().hex[:8]
+    entry = {
+        'id':     sid,
+        'ts':     datetime.datetime.now().isoformat(),
+        'kind':   str(data.get('kind', 'audit'))[:40],
+        'label':  str(data.get('label', ''))[:120],
+        'report': _slim_report(data.get('report') or {}),
+    }
+    with _audits_lock:
+        d = _load_audits()
+        d[sid] = entry
+        _atomic_json_dump(_audits_path(), d)
+    return jsonify({'ok': True, 'id': sid})
+
+
+@app.route('/api/audit/snapshot/<sid>', methods=['GET'])
+def api_audit_snapshot_get(sid):
+    with _audits_lock:
+        entry = _load_audits().get(sid)
+    if not entry:
+        return jsonify({'error': 'not found'}), 404
+    return jsonify({'ok': True, 'snapshot': entry})
+
+
+@app.route('/api/audit/snapshot/<sid>', methods=['DELETE'])
+def api_audit_snapshot_delete(sid):
+    with _audits_lock:
+        d = _load_audits()
+        d.pop(sid, None)
+        _atomic_json_dump(_audits_path(), d)
+    return jsonify({'ok': True})
+
+
+@app.route('/api/audit/diff-reports', methods=['POST'])
+def api_audit_diff_reports():
+    data = request.json or {}
+    old, new = data.get('old'), data.get('new')
+    if isinstance(old, str) or isinstance(new, str):
+        with _audits_lock:
+            store = _load_audits()
+        if isinstance(old, str):
+            old = (store.get(old) or {}).get('report', {})
+        if isinstance(new, str):
+            new = (store.get(new) or {}).get('report', {})
+    return jsonify({'ok': True, **diff_reports(old or {}, new or {})})
+
+
+# ── Professional report export (PDF / DOCX) ──────────────────────────────────
+# PDF uses WeasyPrint for full HTML/CSS fidelity when its native libraries are
+# present, and falls back to the pure-Python fpdf2 renderer (modules.pdf_export)
+# so PDF export works on any host (Windows / Linux without GTK). Pass `report`
+# (structured findings) so the fallback can render; `html` enables WeasyPrint.
+@app.route('/api/report/pdf', methods=['POST'])
+def api_report_pdf():
+    data   = request.json or {}
+    html   = data.get('html', '')
+    report = data.get('report') or {}
+    title  = str(data.get('title', 'DEFENSE REPORT'))[:120]
+    if not html and not report:
+        return jsonify({'error': 'html o report requerido'}), 400
+    engine = 'weasyprint'
+    pdf = None
+    if html:
+        try:
+            from weasyprint import HTML
+            pdf = HTML(string=html, base_url=None).write_pdf()
+        except Exception:
+            pdf = None  # fall back to fpdf2 below (missing GTK libs, etc.)
+    if pdf is None:
+        try:
+            gen = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            pdf = pdf_export.report_to_pdf(title, report, meta=gen)
+            engine = 'fpdf2'
+        except ImportError:
+            return jsonify({'error': 'Sin motor PDF: instala weasyprint o fpdf2.'}), 500
+        except Exception as e:
+            return jsonify({'error': str(e)}), 500
+    return Response(pdf, mimetype='application/pdf', headers={
+        'Content-Disposition': 'attachment; filename="defense_report.pdf"',
+        'X-PDF-Engine': engine})
+
+
+@app.route('/api/report/docx', methods=['POST'])
+def api_report_docx():
+    data  = request.json or {}
+    html  = data.get('html', '')
+    title = str(data.get('title', 'DEFENSE REPORT'))[:120]
+    if not html:
+        return jsonify({'error': 'html requerido'}), 400
+    try:
+        from docx import Document
+        import io as _io
+        body = re.sub(r'<style[^>]*>.*?</style>', '', html, flags=re.S | re.I)
+        body = re.sub(r'<script[^>]*>.*?</script>', '', body, flags=re.S | re.I)
+        doc = Document()
+        doc.add_heading(title, 0)
+        _DocxHtmlWriter(doc, pt=9).feed(body)
+        buf = _io.BytesIO()
+        doc.save(buf)
+        buf.seek(0)
+        return Response(buf.read(), mimetype='application/vnd.openxmlformats-'
+                        'officedocument.wordprocessingml.document', headers={
+                            'Content-Disposition': 'attachment; filename="defense_report.docx"'})
+    except ImportError:
+        return jsonify({'error': 'python-docx no instalado. pip install python-docx'}), 500
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/diagnostics')
+def api_diagnostics():
+    """Environment self-check: Python version, venv, privileges, writability."""
+    import platform, sys, shutil
+    venv_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'venv', 'bin')
+    try:
+        du = shutil.disk_usage(_DATA_DIR)
+        free_gb = round(du.free / (1024 ** 3), 1)
+    except Exception:
+        free_gb = None
+    return jsonify({
+        'ok':               True,
+        'python':           sys.version.split()[0],
+        'python_ok':        sys.version_info[:2] >= (3, 9),
+        'platform':         platform.platform(),
+        'is_root':          hasattr(os, 'getuid') and os.getuid() == 0,
+        'venv_present':     os.path.isdir(venv_bin),
+        'data_dir_writable': os.access(_DATA_DIR, os.W_OK),
+        'tmp_writable':     os.access('/tmp', os.W_OK) if os.path.isdir('/tmp') else False,
+        'disk_free_gb':     free_gb,
+        'bind':             os.environ.get('X9_BIND', '127.0.0.1'),
+    })
 
 
 _ADB_DL_DIR = '/tmp/404x9-adbrowser'
@@ -1188,6 +1624,14 @@ _DATA_FILE = os.path.join(_DATA_DIR, 'state.json')
 os.makedirs(_DATA_DIR, exist_ok=True)
 _save_lock = threading.Lock()
 
+
+def _atomic_json_dump(path, obj):
+    """Write JSON to a temp file and atomically replace the target."""
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(obj, f, indent=2, default=str)
+    os.replace(tmp, path)
+
 # Telegram config declared here so _save_state can reference it
 _tg_config = {'enabled': False, 'token': '', 'chat_id': ''}
 _tg_lock   = threading.Lock()
@@ -1222,10 +1666,7 @@ def _save_state():
         with _tg_lock:
             snapshot['tg_config'] = dict(_tg_config)
         with _save_lock:
-            tmp = _DATA_FILE + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(snapshot, f, indent=2, default=str)
-            os.replace(tmp, _DATA_FILE)
+            _atomic_json_dump(_DATA_FILE, snapshot)
     except Exception as e:
         print('[state] save error:', e)
 
@@ -1415,7 +1856,7 @@ def phish_capture():
     data['ts']   = datetime.datetime.now().isoformat()
     data['ua']   = request.headers.get('User-Agent', '')[:200]
     track_id     = request.args.get('track_id', '')
-    redirect_url = request.args.get('redirect', 'https://google.com')
+    redirect_url = _safe_redirect(request.args.get('redirect', ''))
 
     if track_id:
         data['track_id'] = track_id
@@ -1915,12 +2356,9 @@ def _rpt_load():
 
 def _rpt_save():
     try:
-        tmp = _REPORTS_FILE + '.tmp'
         with _rpt_lock:
             data = dict(_reports)
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2, default=str)
-        os.replace(tmp, _REPORTS_FILE)
+        _atomic_json_dump(_REPORTS_FILE, data)
     except Exception as e:
         print('[reports] save error:', e)
 
@@ -2405,6 +2843,11 @@ def api_mssql_run():
             sql = mssql_build_query(action, params)
         if not sql:
             return jsonify({'error': 'SQL requerido'}), 400
+        if mssql_is_dangerous(sql) and not data.get('confirm_dangerous'):
+            return jsonify({'error': 'Consulta potencialmente destructiva '
+                            '(DROP/DELETE/UPDATE/TRUNCATE/KILL). Reenvía con '
+                            'confirm_dangerous=true para ejecutar.',
+                            'needs_confirmation': True}), 409
         display, argv, env = mssql_build_cmd(conn, sql)
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
@@ -2428,6 +2871,10 @@ def api_mssql_query():
             sql = mssql_build_query(action, params)
         if not sql:
             return jsonify({'ok': False, 'error': 'SQL requerido'}), 400
+        if mssql_is_dangerous(sql) and not data.get('confirm_dangerous'):
+            return jsonify({'ok': False, 'needs_confirmation': True,
+                            'error': 'Consulta potencialmente destructiva. '
+                            'Reenvía con confirm_dangerous=true para ejecutar.'}), 409
     except ValueError as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
 
@@ -2582,4 +3029,7 @@ if __name__ == '__main__':
   Press Ctrl+C to stop
 """
     print(banner)
-    app.run(host='0.0.0.0', port=5000, debug=False, threaded=True)
+    # Local-only by default. Override with X9_BIND=0.0.0.0 to self-host the
+    # public phishing pages directly (also set X9_ALLOW_ANY_HOST=1 then).
+    bind = os.environ.get('X9_BIND', '127.0.0.1')
+    app.run(host=bind, port=5000, debug=False, threaded=True)

@@ -1,0 +1,8 @@
+# Development / CI tooling only — not needed to run the toolkit.
+#   pip install -r requirements-dev.txt
+#
+# Tests use the stdlib `unittest` and need no third-party packages; pytest is
+# offered purely as a nicer runner. ruff provides linting + formatting.
+
+ruff>=0.6,<1.0
+pytest>=8.0,<9.0

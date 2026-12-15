@@ -545,6 +545,181 @@ python3 server.py
 
 ---
 
+## Modelo de seguridad (modo local)
+
+Esta herramienta está diseñada para **uso local, de un solo operador** — no implementa
+inicio de sesión ni gestión de usuarios a propósito.
+
+- El panel de administración y su API escuchan en **`127.0.0.1` por defecto**.
+- Un **guard de cabecera `Host`** rechaza valores no locales para mitigar ataques de
+  *DNS-rebinding* contra el navegador del operador. Las rutas públicas de phishing
+  (`/p/…`, `/api/phish/capture`, `/api/phish/px/…`, `/api/phish/land/…`) quedan exentas,
+  ya que las alcanzan los objetivos a través del proxy aislado.
+- CORS está limitado a orígenes de loopback (sin comodín).
+- Las consultas MSSQL potencialmente destructivas (`DROP/DELETE/UPDATE/TRUNCATE/KILL`)
+  requieren `confirm_dangerous=true` para ejecutarse.
+
+Para auto-hospedar las páginas públicas en una dirección enrutable (bajo tu
+responsabilidad):
+
+```bash
+X9_BIND=0.0.0.0 X9_ALLOW_ANY_HOST=1 python3 server.py
+```
+
+> **Python mínimo: 3.9** (Debian 11 / Ubuntu 20.04 en adelante). El código del
+> proyecto corre en 3.7+, pero Flask 3.1 fija el piso en 3.9.
+
+---
+
+## Auditoría defensiva, inventario y diagnóstico (2026)
+
+Reutilizan los *parsers* existentes para convertir la salida recolectada en información
+accionable, sin actividad de red ni subprocesos:
+
+| Endpoint | Descripción |
+|---|---|
+| `POST /api/audit/posture` | Recibe `{raw}` o `{parsed}` de NetExec y devuelve hallazgos de *hardening* (firma SMB deshabilitada, SMBv1, shares escribibles, acceso admin, AS-REP/Kerberoast), con severidad, hosts afectados, remediación y un *score* 0–100. |
+| `POST /api/audit/inventory` | Fusiona varias ejecuciones (`{raws:[...]}` o `{runs:[...]}`) en un inventario de activos deduplicado (hosts, shares, credenciales, usuarios, dominios). |
+| `GET /api/diagnostics` | Auto-chequeo del entorno: Python, venv, privilegios, escritura en `data/` y `/tmp`, espacio en disco. |
+| `POST /api/nmap/audit` | Audita servicios expuestos/riesgosos desde salida de Nmap (`modules/nmap_audit.py`). |
+| `POST /api/audit/diff` | Compara dos barridos (hosts nuevos, shares que pasaron a escribibles, credenciales nuevas). |
+| `POST /api/audit/export` | Exporta artefactos de auditoría a JSON o CSV. |
+
+### Auditoría de identidades (AD · Entra ID · Entra Domain Services · híbrido)
+
+`modules/identity_audit.py` (stdlib pura) analiza configuración de identidad y
+reporta incumplimientos con severidad, objetos afectados, remediación y mapeo a
+**frameworks** (CIS Microsoft Entra / MITRE ATT&CK). Cubre usuarios, roles, MFA,
+Conditional Access, App Registrations, service principals / enterprise apps,
+permisos de Graph de alto riesgo, dispositivos, PIM, registros de inicio de
+sesión (legacy auth), Identity Secure Score; y para AD/EDS: PASSWD_NOTREQD,
+AS-REP, Kerberoast, delegación sin restricción, krbtgt antiguo, MachineAccountQuota.
+
+| Endpoint | Descripción |
+|---|---|
+| `POST /api/identity/audit` | Audita un dataset: `{data}` (JSON Graph o normalizado), `{raw}` o `{csv,kind}`. **Offline.** |
+| `POST /api/identity/report` | Genera el informe HTML de identidades. |
+| `GET /api/identity/scopes` | Scopes **de solo lectura** y de mínimo privilegio que requiere el colector vivo. |
+| `POST /api/identity/graph` | Pull **de solo lectura** vía Microsoft Graph y auditoría. El `access_token` se usa solo para la petición y **nunca se almacena**. |
+
+**Importación offline**: pega JSON (export de Graph o esquema normalizado) o CSV
+(`users` / `adUsers`) en la pestaña **IDENTITY** del módulo DEFENSE.
+
+**Conexión viva autorizada**: el token se obtiene fuera de banda con herramientas
+oficiales de Microsoft (az CLI / Graph Explorer / device-code) usando los scopes
+`*.Read` / `*.Read.All` de `/api/identity/scopes`. No se persisten credenciales.
+
+### Cargas de trabajo Microsoft 365
+
+`modules/m365_audit.py` audita, sobre datos importados (offline), las cargas de
+trabajo **Intune · Defender for Endpoint · Purview · Exchange Online · seguridad
+de tenant M365 · Microsoft Teams · SharePoint Online · OneDrive for Business ·
+Defender for Office 365 · Defender for Cloud Apps · Power Platform**. Cada
+hallazgo indica la **licencia/plan** que lo habilita y, cuando corresponde, el
+**control CIS** (CIS Microsoft 365 Foundations).
+
+| Endpoint | Descripción |
+|---|---|
+| `POST /api/m365/audit` | Audita `{data}` / `{raw}` (esquema M365 normalizado). |
+| `POST /api/m365/report` | Informe HTML de postura M365. |
+| `GET /api/defense/capabilities` | Matriz de capacidades: offline/live, scope de Graph y licencia requerida por área. |
+
+#### Controles evaluados vs. no verificados
+
+Cada informe distingue los controles **evaluados** de los que **no pudieron
+verificarse** por falta de datos, permisos o licencia (campos `evaluated`,
+`not_evaluated` y `coverage`). Esto evita falsos negativos: un área sin datos se
+marca explícitamente como *no verificada*, no como *conforme*.
+
+#### Permisos y licencias por integración (solo lectura, mínimo privilegio)
+
+| Área | Licencia / plan | Permiso Graph/API (solo lectura) |
+|---|---|---|
+| Entra ID (usuarios, roles, MFA, apps) | Entra ID Free / P1 | `Directory.Read.All`, `Application.Read.All`, `UserAuthenticationMethod.Read.All` |
+| Conditional Access / CAE | Entra ID P1 | `Policy.Read.All` |
+| PIM | Entra ID P2 | `RoleManagement.Read.Directory` |
+| Identity Protection (riesgos) | Entra ID P2 | `IdentityRiskyUser.Read.All`, `IdentityRiskEvent.Read.All` |
+| Consentimientos OAuth | Entra ID Free / P1 | `DelegatedPermissionGrant.Read.All`, `Directory.Read.All` |
+| Sign-in logs | Entra ID P1 | `AuditLog.Read.All` |
+| Active Directory / Entra DS | — (export LDAP/LDAPS) | ldeep / bloodhound-python / windapsearch |
+| Intune | Microsoft Intune | `DeviceManagementConfiguration.Read.All` |
+| Defender for Endpoint | Defender for Endpoint P1/P2 | `SecurityConfiguration.Read.All` / Defender API |
+| Purview (audit/DLP/retención) | M365 E3/E5 | `InformationProtectionPolicy.Read`, `AuditLog.Read.All` |
+| Exchange Online | Exchange Online | `Exchange.ManageAsApp` (solo lectura) / Graph reports |
+| Teams | Microsoft Teams (M365) | `TeamworkAppSettings.Read.All` / Teams admin (RO) |
+| SharePoint Online | SharePoint Online | `Sites.Read.All` / tenant settings (RO) |
+| OneDrive for Business | OneDrive for Business | `Sites.Read.All` / OneDrive admin (RO) |
+| Defender for Office 365 | MDO P1/P2 | `ThreatAssessment.Read.All` / políticas MDO |
+| Defender for Cloud Apps | Defender for Cloud Apps | Defender for Cloud Apps API (RO) |
+| Power Platform | Power Platform (por entorno) | Power Platform admin API (RO) |
+| Seguridad de tenant M365 | Microsoft 365 (todos) | `Policy.Read.All`, `SecurityEvents.Read.All` |
+
+> Las conexiones vivas usan autenticación oficial de Microsoft y un token de
+> solo lectura obtenido fuera de banda; el token **no se almacena**. Lighthouse
+> y la administración multi-tenant quedan para una versión futura.
+
+### Comparación histórica y baselines
+
+| Endpoint | Descripción |
+|---|---|
+| `GET/POST /api/audit/snapshots` | Lista / guarda snapshots (solo hallazgos + score; **sin secretos ni tokens**). |
+| `GET/DELETE /api/audit/snapshot/<id>` | Lee / elimina un snapshot. |
+| `POST /api/audit/diff-reports` | Compara dos auditorías (por objeto o por id de snapshot): nuevos, resueltos, persistentes y delta de score. |
+
+### Informes profesionales y formatos GRC
+
+Cualquier informe (posture / identity / M365) se exporta desde la barra de
+exportación de cada pestaña a:
+
+- **HTML** — informe con estilo del propio motor.
+- **PDF** (`/api/report/pdf`) — **WeasyPrint** para fidelidad HTML/CSS cuando sus
+  librerías nativas están presentes, con **fallback puro-Python `fpdf2`**
+  (`modules/pdf_export.py`) para que la generación de PDF funcione también en
+  Windows o en Linux sin GTK. El encabezado `X-PDF-Engine` indica el motor usado.
+- **DOCX** (`/api/report/docx`, python-docx).
+- **CSV / JSON** (`/api/audit/export`) — el CSV incluye columnas `cis` y `license`.
+- **SARIF 2.1.0** y **OSCAL** assessment-results (`/api/audit/export` con
+  `format: sarif | oscal`, `modules/report_formats.py`) para integrarse con
+  herramientas de GRC y gestión de hallazgos.
+
+Las dependencias de informe (`weasyprint`, `python-docx`, `fpdf2`) se importan de
+forma perezosa y degradan con un error claro si no están instaladas.
+
+### Integración en la UI
+
+Todo está integrado en el módulo **DEFENSE** (pestañas POSTURE · IDENTITY · M365 ·
+NMAP · INVENTORY · DIFF · HISTORY · DIAGNOSTICS), inyectado desde
+`static/audit.js` + `static/app-core.js` + `static/audit.css` (dos líneas de
+inclusión en `index.html`; su cuerpo no se toca), conservando estilo, navegación
+y ejecución local sin login. La pestaña **HISTORY** muestra la matriz de
+capacidades/licencias y la comparación de snapshots; cada informe lista los
+controles **no verificados**.
+
+---
+
+## Pruebas
+
+Suite de `unittest` (stdlib, sin dependencias) sobre los módulos puros
+(builders, parsers, auditoría e informes) con **datos ficticios**:
+
+```bash
+python3 -m unittest discover -s tests -v
+# o, con el runner de desarrollo:
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+### Gestión de dependencias y reproducibilidad
+
+- `requirements.txt` fija rangos acotados para la capa web (`flask`, `flask-cors`,
+  `flask-sock`). Las herramientas de pentesting se instalan sin pin por decisión
+  de diseño (siguen a *upstream*); para builds reproducibles, genera un lock en
+  la máquina destino tras instalar: `pip freeze > requirements.lock`.
+- `requirements-dev.txt` contiene solo tooling (ruff, pytest); no hace falta para
+  ejecutar el toolkit.
+
+---
+
 ## License
 
 MIT — do whatever you want with it.

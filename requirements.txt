@@ -1,7 +1,7 @@
 # ── Servidor web ──────────────────────────────────────────────────────────────
-flask>=3.0.0
-flask-cors>=4.0.0
-flask-sock>=0.7.0          # optional native WebSocket stream for NetExec jobs
+flask>=3.0,<4.0
+flask-cors>=4.0,<7.0
+flask-sock>=0.7,<1.0       # optional native WebSocket stream for NetExec jobs
 
 # ── Herramientas Python (aisladas en el venv) ─────────────────────────────────
 sqlmap                  # SQL injection
@@ -23,6 +23,7 @@ ldeep                   # LDAP enumeration for AD
 ldap3                   # windapsearch dependency (pure-Python LDAP3 client)
 gssapi                  # windapsearch dependency (Kerberos GSSAPI)
 
-# ── Reports ───────────────────────────────────────────────────────────────────
+# ── Reports (optional; imported lazily, degrade gracefully if absent) ─────────
 python-docx             # Word (.docx) report export
-weasyprint              # PDF real server-side (descarga directa)
+weasyprint              # PDF with full HTML/CSS fidelity (needs native GTK libs)
+fpdf2                   # pure-Python PDF fallback (works on Windows / no-GTK Linux)
